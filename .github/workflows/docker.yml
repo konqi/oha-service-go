@@ -3,11 +3,11 @@ name: Docker
 on:
   workflow_run:
     workflows:
-      - CI-GO
+      - CI
     types:
       - completed
     branches:
-      - go
+      - main
 
 permissions:
   contents: read

@@ -1,12 +1,12 @@
-name: CI-GO
+name: CI
 
 on:
   push:
     branches:
-      - go
+      - main
   pull_request:
     branches:
-      - go
+      - main
 
 permissions:
   contents: read
