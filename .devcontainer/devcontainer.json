@@ -1,0 +1,27 @@
+{
+  "name": "oha-service-go",
+  "image": "mcr.microsoft.com/devcontainers/go:1.22-bookworm",
+  "containerEnv": {
+    "VSCODE_AGENT_FOLDER": "/vscode/vscode-server"
+  },
+  "remoteEnv": {
+    "VSCODE_AGENT_FOLDER": "/vscode/vscode-server"
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "golang.go"
+      ],
+      "settings": {
+        "go.toolsManagement.checkForUpdates": "local",
+        "go.useLanguageServer": true,
+        "[go]": {
+          "editor.formatOnSave": true,
+          "editor.defaultFormatter": "golang.go"
+        }
+      }
+    }
+  },
+  "postCreateCommand": "go mod tidy",
+  "remoteUser": "vscode"
+}
