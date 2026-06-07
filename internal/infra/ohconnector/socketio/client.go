@@ -1,8 +1,9 @@
-// Package socketio provides a minimal Socket.IO v4 (Engine.IO v4) client over WebSocket.
+// Package socketio provides a minimal Socket.IO v2 (Engine.IO v3) client over WebSocket.
 //
-// It implements the standard polling-handshake → WebSocket-upgrade flow that
-// socket.io servers expect, and exposes a simple event-based API for emitting
-// and receiving Socket.IO events.
+// openHAB Cloud enables EIO3 compatibility (allowEIO3: true) and its connection-lock
+// renewal logic fires on client-sent ping packets.  This client therefore operates in
+// EIO3 mode — the client initiates pings, the server replies with pongs — matching the
+// behaviour of the official Java openHAB Cloud connector (io.socket:socket.io-client:1.x).
 package socketio
 
 import (
@@ -35,7 +36,7 @@ type DialOptions struct {
 // It is safe to call Emit from multiple goroutines concurrently.
 type Client struct {
 	conn     *websocket.Conn
-	mu       sync.Mutex      // serialises writes
+	mu       sync.Mutex // serialises writes
 	handlers map[string]EventHandler
 	closed   chan struct{}
 	once     sync.Once
@@ -105,25 +106,26 @@ func (c *Client) Dial(serverURL string, opts DialOptions) error {
 		return fmt.Errorf("send EIO upgrade packet: %w", err)
 	}
 
-	// Step 5 – Socket.IO namespace CONNECT for the default namespace "/"
-	if err := conn.WriteMessage(websocket.TextMessage, []byte("40")); err != nil {
-		conn.Close()
-		return fmt.Errorf("send SIO namespace connect: %w", err)
-	}
-	// Read and verify the namespace connect acknowledgement
+	// Step 5 – In EIO3/Socket.IO v2 compatibility mode the server auto-connects
+	// the root namespace and sends the "40" CONNECT packet to the client.
+	// Sending our own "40" would cause the server to close the connection.
+	// We simply read the server-initiated namespace connect packet and verify it.
 	_, msg, err = conn.ReadMessage()
 	if err != nil {
 		conn.Close()
 		return fmt.Errorf("read SIO connect ack: %w", err)
 	}
-	if !strings.HasPrefix(string(msg), "40") {
+	slog.Debug("EIO3 namespace connect packet received", "packet", string(msg))
+	if !strings.HasPrefix(string(msg), "40") && !isAlreadyConnectedPacket(msg) {
 		conn.Close()
 		return fmt.Errorf("unexpected SIO connect ack: %q", string(msg))
 	}
 
 	slog.Info("Socket.IO connection established to openHAB Cloud")
 
-	go c.readLoop(time.Duration(hs.PingInterval) * time.Millisecond)
+	pingInterval := time.Duration(hs.PingInterval) * time.Millisecond
+	go c.readLoop(pingInterval)
+	go c.clientPingLoop(pingInterval)
 	return nil
 }
 
@@ -176,11 +178,15 @@ func (c *Client) readLoop(_ time.Duration) {
 			slog.Info("Server sent Engine.IO CLOSE")
 			return
 
-		case '2': // Engine.IO PING – reply with PONG
+		case '2': // Engine.IO PING from server – reply with PONG
+			slog.Info("Engine.IO ping received")
 			c.mu.Lock()
 			_ = c.conn.WriteMessage(websocket.TextMessage, []byte("3"))
 			c.mu.Unlock()
-			slog.Debug("Engine.IO ping → pong")
+			slog.Info("Engine.IO pong sent")
+
+		case '3': // Engine.IO PONG – server reply to our client ping
+			slog.Info("Engine.IO pong received")
 
 		case '4': // Engine.IO MESSAGE → Socket.IO packet
 			if len(s) >= 2 {
@@ -252,7 +258,7 @@ type handshake struct {
 }
 
 func pollingHandshake(serverURL string, extraHeaders map[string]string) (*handshake, error) {
-	pollURL := strings.TrimRight(serverURL, "/") + "/socket.io/?EIO=4&transport=polling"
+	pollURL := strings.TrimRight(serverURL, "/") + "/socket.io/?EIO=3&transport=polling"
 
 	req, err := http.NewRequest(http.MethodGet, pollURL, nil)
 	if err != nil {
@@ -279,11 +285,15 @@ func pollingHandshake(serverURL string, extraHeaders map[string]string) (*handsh
 		return nil, fmt.Errorf("read polling response: %w", err)
 	}
 
-	// EIO=4 response: one or more packets separated by ASCII 0x1e.
-	// Each packet is "<type><data>".  We only need the first (OPEN) packet.
+	// Engine.IO polling can return one or more framed packets.
+	// EIO4 commonly uses 0x1e separators, while EIO3 can prefix packet length
+	// as "<len>:<packet>". We only need the first OPEN packet.
 	bodyStr := string(body)
 	if idx := strings.IndexByte(bodyStr, '\x1e'); idx != -1 {
 		bodyStr = bodyStr[:idx]
+	}
+	if idx := strings.IndexByte(bodyStr, ':'); idx != -1 && isAllDigits(bodyStr[:idx]) {
+		bodyStr = bodyStr[idx+1:]
 	}
 	if !strings.HasPrefix(bodyStr, "0") {
 		return nil, fmt.Errorf("unexpected EIO polling response: %q", bodyStr)
@@ -307,7 +317,7 @@ func buildWSURL(serverURL, sid string) string {
 	base = strings.Replace(base, "http://", "ws://", 1)
 
 	params := url.Values{}
-	params.Set("EIO", "4")
+	params.Set("EIO", "3")
 	params.Set("transport", "websocket")
 	params.Set("sid", sid)
 	return base + "/socket.io/?" + params.Encode()
@@ -320,4 +330,57 @@ func isNormalClose(err error) bool {
 	s := err.Error()
 	return strings.Contains(s, "use of closed network connection") ||
 		strings.Contains(s, "websocket: close")
+}
+
+// clientPingLoop sends Engine.IO pings at the negotiated interval.
+//
+// openhab-cloud uses EIO3 semantics: the client is expected to initiate pings.
+// On the server side, socket.conn.on('packet', ...) fires for incoming ping
+// packets and calls handlePing() which renews the Redis connection lock.
+// Without client-initiated pings the lock expires (~60 s) and the instance
+// appears offline on myopenhab.org even though the socket is still open.
+func (c *Client) clientPingLoop(serverPingInterval time.Duration) {
+	interval := serverPingInterval
+	if interval <= 0 || interval > 25*time.Second {
+		interval = 25 * time.Second
+	}
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-c.closed:
+			return
+		case <-ticker.C:
+			c.mu.Lock()
+			err := c.conn.WriteMessage(websocket.TextMessage, []byte("2"))
+			c.mu.Unlock()
+			if err != nil {
+				slog.Warn("Failed to send Engine.IO client ping", "err", err)
+				return
+			}
+			slog.Info("Engine.IO client ping sent")
+		}
+	}
+}
+
+func isAlreadyConnectedPacket(msg []byte) bool {
+	// Some openHAB Cloud deployments auto-connect the default namespace and respond
+	// with a Socket.IO ERROR packet if the client sends an extra CONNECT packet.
+	// That response still means the namespace is connected and usable.
+	s := string(msg)
+	return strings.HasPrefix(s, "44") && strings.Contains(strings.ToLower(s), "already connected")
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, ch := range s {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
 }
