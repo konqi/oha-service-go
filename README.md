@@ -3,6 +3,25 @@
 A Go compatibility layer that bridges **Home Assistant** entities to the **openHAB Cloud** (e.g. `myopenhab.org`).  
 It emulates a local openHAB instance over Socket.IO v4, exposes entities tagged with a configurable label as openHAB Items — including Google Assistant metadata for voice control — and routes incoming openHAB commands back to Home Assistant service calls.
 
+## Relationship to oha-service (Rust)
+
+This project is the twin service of `oha-service` (Rust), with the same high-level goal: bridge Home Assistant to openHAB Cloud.
+
+Rust repository: https://github.com/konqi/oha-service
+
+The practical difference is in Socket.IO/Engine.IO keepalive behavior:
+
+- The Rust implementation currently relies on a reconnect-based keepalive workaround.
+- This Go implementation supports EIO3 client ping semantics directly, so it can keep the cloud connection alive without reconnect churn.
+
+In practice that usually means smoother long-running behavior for the cloud connection in this Go version.
+
+## myopenhab.org usage note
+
+If you use this service with `myopenhab.org`, make sure your usage stays within the myopenHAB Terms of Service and fair-use expectations.
+
+Also: thank you to the myopenhab.org team and contributors for running a great service for the community.
+
 ## How it works
 
 ```
