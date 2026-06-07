@@ -27,6 +27,9 @@ const (
 	clientVersion  = "oha-service-go/1.0.0"
 	remoteAccess   = "true"
 
+	reconnectMinDelay = 2 * time.Second
+	reconnectMaxDelay = 60 * time.Second
+
 	// Timeout applied to individual Home Assistant API calls.
 	haCallTimeout = 10 * time.Second
 
@@ -53,43 +56,92 @@ func New(cfg *config.Config, haClient ports.HAClient) *Connector {
 	return &Connector{cfg: cfg, haClient: haClient}
 }
 
-// Run connects to openHAB Cloud and handles requests until ctx is cancelled or
-// the Socket.IO connection closes unexpectedly.  It returns an error in both
-// cases (context cancellation returns nil, unexpected close returns an error).
+// Run connects to openHAB Cloud and handles requests until ctx is cancelled.
+// It automatically retries failed or dropped connections with exponential backoff.
 func (c *Connector) Run(ctx context.Context) error {
 	slog.Info("Connecting to openHAB Cloud", "url", c.cfg.OHCloudURL)
 
-	client := socketio.NewClient()
+	attempt := 0
+	for {
+		if ctx.Err() != nil {
+			slog.Info("Shutdown signal received, stopping")
+			return nil
+		}
 
-	// Register event handlers before dialling so there is no race between
-	// handler registration and the read loop started by Dial.
-	client.On("request", func(data json.RawMessage) {
-		go c.handleRequest(ctx, client, data)
-	})
-	client.On("message", func(data json.RawMessage) {
-		slog.Debug("Socket.IO 'message' event received", "data", string(data))
-	})
+		client := socketio.NewClient()
 
-	if err := client.Dial(c.cfg.OHCloudURL, socketio.DialOptions{
-		ExtraHeaders: map[string]string{
-			"uuid":           c.cfg.OHUuid,
-			"secret":         c.cfg.OHSecret,
-			"openhabversion": openHABVersion,
-			"clientversion":  clientVersion,
-			"remoteaccess":   remoteAccess,
-		},
-	}); err != nil {
-		return fmt.Errorf("connect to openHAB Cloud: %w", err)
+		// Register event handlers before dialling so there is no race between
+		// handler registration and the read loop started by Dial.
+		client.On("request", func(data json.RawMessage) {
+			go c.handleRequest(ctx, client, data)
+		})
+		client.On("message", func(data json.RawMessage) {
+			slog.Debug("Socket.IO 'message' event received", "data", string(data))
+		})
+
+		if err := client.Dial(c.cfg.OHCloudURL, socketio.DialOptions{
+			ExtraHeaders: map[string]string{
+				"uuid":           c.cfg.OHUuid,
+				"secret":         c.cfg.OHSecret,
+				"openhabversion": openHABVersion,
+				"clientversion":  clientVersion,
+				"remoteaccess":   remoteAccess,
+			},
+		}); err != nil {
+			attempt++
+			delay := backoffDelay(attempt)
+			slog.Warn("openHAB Cloud connect failed, retrying",
+				"attempt", attempt,
+				"retry_in", delay,
+				"err", err,
+			)
+			if err := waitForReconnect(ctx, delay); err != nil {
+				return nil
+			}
+			continue
+		}
+
+		attempt = 0
+		slog.Info("Service running — press Ctrl+C to stop")
+
+		select {
+		case <-ctx.Done():
+			slog.Info("Shutdown signal received, stopping")
+			return nil
+		case <-client.Closed():
+			attempt++
+			delay := backoffDelay(attempt)
+			slog.Warn("Socket.IO connection closed, reconnecting",
+				"attempt", attempt,
+				"retry_in", delay,
+			)
+			if err := waitForReconnect(ctx, delay); err != nil {
+				return nil
+			}
+		}
 	}
+}
 
-	slog.Info("Service running — press Ctrl+C to stop")
+func backoffDelay(attempt int) time.Duration {
+	if attempt < 1 {
+		return reconnectMinDelay
+	}
+	delay := reconnectMinDelay << (attempt - 1)
+	if delay > reconnectMaxDelay {
+		return reconnectMaxDelay
+	}
+	return delay
+}
+
+func waitForReconnect(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
 
 	select {
 	case <-ctx.Done():
-		slog.Info("Shutdown signal received, stopping")
+		return ctx.Err()
+	case <-t.C:
 		return nil
-	case <-client.Closed():
-		return fmt.Errorf("Socket.IO connection closed unexpectedly")
 	}
 }
 

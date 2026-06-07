@@ -116,7 +116,7 @@ func (c *Client) Dial(serverURL string, opts DialOptions) error {
 		return fmt.Errorf("read SIO connect ack: %w", err)
 	}
 	slog.Debug("EIO3 namespace connect packet received", "packet", string(msg))
-	if !strings.HasPrefix(string(msg), "40") && !isAlreadyConnectedPacket(msg) {
+	if !strings.HasPrefix(string(msg), "40") {
 		conn.Close()
 		return fmt.Errorf("unexpected SIO connect ack: %q", string(msg))
 	}
@@ -363,14 +363,6 @@ func (c *Client) clientPingLoop(serverPingInterval time.Duration) {
 			slog.Info("Engine.IO client ping sent")
 		}
 	}
-}
-
-func isAlreadyConnectedPacket(msg []byte) bool {
-	// Some openHAB Cloud deployments auto-connect the default namespace and respond
-	// with a Socket.IO ERROR packet if the client sends an extra CONNECT packet.
-	// That response still means the namespace is connected and usable.
-	s := string(msg)
-	return strings.HasPrefix(s, "44") && strings.Contains(strings.ToLower(s), "already connected")
 }
 
 func isAllDigits(s string) bool {
