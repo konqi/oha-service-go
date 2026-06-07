@@ -28,6 +28,7 @@ Create a `.env` file (copy from `.env.sample`) or set environment variables:
 | `HA_DEVICE_LABEL` | No | — | Additional label to select entities via their parent device |
 | `HA_EXPOSE_FILTER` | No | `*` | Domain/class filter (see below) |
 | `LOG_LEVEL` | No | `info` | `trace`/`debug`/`info`/`warn`/`error` |
+| `LOG_COLOR` | No | `auto` | `auto`/`always`/`never` (also respects `NO_COLOR`) |
 
 `HA_LABEL` is accepted as a backward-compatible alias for `HA_ENTITY_LABEL`.
 

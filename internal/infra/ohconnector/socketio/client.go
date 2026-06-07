@@ -179,14 +179,14 @@ func (c *Client) readLoop(_ time.Duration) {
 			return
 
 		case '2': // Engine.IO PING from server – reply with PONG
-			slog.Info("Engine.IO ping received")
+			slog.Debug("Engine.IO ping received")
 			c.mu.Lock()
 			_ = c.conn.WriteMessage(websocket.TextMessage, []byte("3"))
 			c.mu.Unlock()
-			slog.Info("Engine.IO pong sent")
+			slog.Debug("Engine.IO pong sent")
 
 		case '3': // Engine.IO PONG – server reply to our client ping
-			slog.Info("Engine.IO pong received")
+			slog.Debug("Engine.IO pong received")
 
 		case '4': // Engine.IO MESSAGE → Socket.IO packet
 			if len(s) >= 2 {
@@ -341,7 +341,7 @@ func isNormalClose(err error) bool {
 // appears offline on myopenhab.org even though the socket is still open.
 func (c *Client) clientPingLoop(serverPingInterval time.Duration) {
 	interval := serverPingInterval
-	if interval <= 0 || interval > 25*time.Second {
+	if interval <= 0 {
 		interval = 25 * time.Second
 	}
 
@@ -360,7 +360,7 @@ func (c *Client) clientPingLoop(serverPingInterval time.Duration) {
 				slog.Warn("Failed to send Engine.IO client ping", "err", err)
 				return
 			}
-			slog.Info("Engine.IO client ping sent")
+			slog.Debug("Engine.IO client ping sent")
 		}
 	}
 }
