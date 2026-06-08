@@ -1,6 +1,6 @@
-# GitHub / Upstream Implementation Notes
+# Socket.IO / Engine.IO Protocol Reference
 
-This file documents upstream references and protocol behavior that are useful when maintaining `oha-service-go`.
+This document covers upstream Socket.IO protocol behavior and why this service uses EIO3 instead of EIO4.
 
 ## Upstream references
 
@@ -28,7 +28,7 @@ socket.conn.on('packet', (packet: { type: string }) => {
 
 The server is configured with `allowEIO3: true`, so EIO3 clients are accepted.
 
-## Why the Go service went offline at ~70 s
+## Why the Go service went offline at ~70 s (EIO4 era)
 
 The original Go client used **EIO4** (server sends pings, clients pong).
 In that mode the server never receives a `ping` packet from the client, so
